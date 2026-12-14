@@ -1,0 +1,52 @@
+{
+  "name": "@23pass/js",
+  "version": "2.0.0",
+  "description": "Official 23Pass Action Widget Browser SDK — Lightweight zero-dependency async verification client for Australian human identity",
+  "license": "MIT",
+  "author": "23Pass <support@23pass.com.au>",
+  "homepage": "https://23pass.com.au/docs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/23Step/23pass-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/23Step/23pass-js/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "keywords": [
+    "23pass",
+    "australia",
+    "identity",
+    "verification",
+    "passkey",
+    "sdk",
+    "browser"
+  ],
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

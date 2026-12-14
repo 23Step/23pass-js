@@ -1,0 +1,186 @@
+export const DEFAULT_AUTH_ORIGIN = 'https://auth.23pass.com.au';
+
+export interface VerifyWith23PassOptions {
+  /** Public publishable Site Key from your 23Pass Quick Start tab (`pk_live_...`). */
+  siteKey: string;
+  /** Optional override for the 23Pass verification origin (defaults to `https://auth.23pass.com.au`). */
+  authOrigin?: string;
+  /** Timeout in milliseconds for the pre-flight `/api/v1/sdk/check` call (default 4000 ms). */
+  timeoutMs?: number;
+  /** If popups are blocked, fall back to a full-page redirect (default true). */
+  fallbackRedirect?: boolean;
+  /** Optional custom fetch implementation (useful for tests). */
+  fetchImpl?: typeof fetch;
+}
+
+export interface Pass23CheckResponse {
+  action: 'pass' | 'verify';
+  mode: 'enforce' | 'monitor';
+  site_key: string;
+  hostname: string;
+  country?: string;
+  kyc_lane?: string;
+  token?: string;
+  expires_at?: string;
+  verify_url?: string;
+  fail_open?: boolean;
+}
+
+export interface Pass23BrowserProof {
+  /** Short-lived one-time signed token to submit to your server and verify via `POST /api/v1/verify`. */
+  token: string;
+  country: string;
+  kycLane: string;
+  kycStrength: string;
+  /** True when the visitor passed silently (e.g. domestic AU residential fast-path or Monitor Mode). */
+  silent: boolean;
+}
+
+function normalizeOrigin(raw?: string): string {
+  return (raw || DEFAULT_AUTH_ORIGIN).trim().replace(/\/+$/, '');
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Runs a pre-flight check against `GET /api/v1/sdk/check` to determine whether the visitor
+ * receives an instant silent pass token (domestic AU fast-path / Monitor Mode) or needs
+ * interactive verification.
+ */
+export async function check23PassStatus(
+  options: Pick<VerifyWith23PassOptions, 'siteKey' | 'authOrigin' | 'timeoutMs' | 'fetchImpl'>,
+): Promise<Pass23CheckResponse> {
+  const siteKey = options.siteKey.trim();
+  if (!siteKey) {
+    throw new Error('23Pass SDK requires a non-empty siteKey');
+  }
+  const authOrigin = normalizeOrigin(options.authOrigin);
+  const timeoutMs = options.timeoutMs ?? 4000;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const url = `${authOrigin}/api/v1/sdk/check?site_key=${encodeURIComponent(siteKey)}`;
+
+  const res = await fetchWithTimeout(
+    url,
+    { method: 'GET', mode: 'cors', credentials: 'omit' },
+    timeoutMs,
+    fetchImpl,
+  );
+  if (!res.ok) {
+    const errPayload = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(errPayload?.error || `23Pass pre-flight check failed (HTTP ${res.status})`);
+  }
+  return (await res.json()) as Pass23CheckResponse;
+}
+
+/**
+ * Verifies the visitor with 23Pass Action Widget:
+ * 1. Attempts a silent check via `/api/v1/sdk/check` (0 popups for AU residential in `foreign_only` mode).
+ * 2. Otherwise opens a centered popup to `auth.23pass.com.au/verify` and resolves with the one-time
+ *    signed `token` via an origin-verified `postMessage` handoff.
+ */
+export async function verifyWith23Pass(
+  options: VerifyWith23PassOptions,
+): Promise<Pass23BrowserProof> {
+  const authOrigin = normalizeOrigin(options.authOrigin);
+  const data = await check23PassStatus(options);
+
+  if (data.action === 'pass' && data.token) {
+    return {
+      token: data.token,
+      country: data.country ?? 'AU',
+      kycLane: data.kyc_lane ?? 'domestic_fastpath',
+      kycStrength: 'lite',
+      silent: true,
+    };
+  }
+
+  if (typeof window === 'undefined') {
+    throw new Error('Interactive 23Pass popup verification requires a browser window');
+  }
+  if (!data.verify_url) {
+    throw new Error('23Pass did not return a verify_url');
+  }
+
+  const width = 480;
+  const height = 720;
+  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
+  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
+  const popup = window.open(
+    data.verify_url,
+    'pass23_verify_popup',
+    `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
+  );
+
+  if (!popup) {
+    if (options.fallbackRedirect !== false) {
+      window.location.assign(
+        `${authOrigin}/verify?site_key=${encodeURIComponent(options.siteKey)}&return_to=${encodeURIComponent(window.location.href)}`,
+      );
+      return new Promise<Pass23BrowserProof>(() => undefined);
+    }
+    throw new Error('Popup blocked by browser. Allow popups to complete 23Pass verification.');
+  }
+
+  return new Promise<Pass23BrowserProof>((resolve, reject) => {
+    let settled = false;
+    const poll = window.setInterval(() => {
+      if (popup.closed && !settled) {
+        cleanup();
+        reject(new Error('Verification window closed before completion'));
+      }
+    }, 400);
+
+    function cleanup() {
+      settled = true;
+      window.clearInterval(poll);
+      window.removeEventListener('message', onMessage);
+    }
+
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== authOrigin) return;
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === '23pass:verified' && typeof msg.token === 'string' && msg.token) {
+        cleanup();
+        try {
+          popup?.close();
+        } catch {
+          // ignore
+        }
+        resolve({
+          token: msg.token,
+          country: typeof msg.country === 'string' ? msg.country : 'AU',
+          kycLane: typeof msg.kyc_lane === 'string' ? msg.kyc_lane : 'default_id_sms',
+          kycStrength: typeof msg.kyc_strength === 'string' ? msg.kyc_strength : 'standard',
+          silent: false,
+        });
+      } else if (msg.type === '23pass:error') {
+        cleanup();
+        try {
+          popup?.close();
+        } catch {
+          // ignore
+        }
+        reject(new Error(typeof msg.error === 'string' ? msg.error : '23Pass verification failed'));
+      }
+    }
+
+    window.addEventListener('message', onMessage);
+  });
+}
