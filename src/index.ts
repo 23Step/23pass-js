@@ -1,9 +1,9 @@
-export const DEFAULT_AUTH_ORIGIN = 'https://auth.23pass.com.au';
+export const DEFAULT_AUTH_ORIGIN = 'https://auth.23pass.com';
 
 export interface VerifyWith23PassOptions {
   /** Public publishable Site Key from your 23Pass Quick Start tab (`pk_live_...`). */
   siteKey: string;
-  /** Optional override for the 23Pass verification origin (defaults to `https://auth.23pass.com.au`). */
+  /** Optional override for the 23Pass verification origin (defaults to `https://auth.23pass.com`). */
   authOrigin?: string;
   /** Timeout in milliseconds for the pre-flight `/api/v1/sdk/check` call (default 4000 ms). */
   timeoutMs?: number;
@@ -91,7 +91,7 @@ export async function check23PassStatus(
 /**
  * Verifies the visitor with 23Pass Action Widget:
  * 1. Attempts a silent check via `/api/v1/sdk/check` (0 popups for AU residential in `foreign_only` mode).
- * 2. Otherwise opens a centered popup to `auth.23pass.com.au/verify` and resolves with the one-time
+ * 2. Otherwise opens a centered popup to `auth.23pass.com/verify` and resolves with the one-time
  *    signed `token` via an origin-verified `postMessage` handoff.
  */
 export async function verifyWith23Pass(
@@ -183,4 +183,172 @@ export async function verifyWith23Pass(
 
     window.addEventListener('message', onMessage);
   });
+}
+
+export type Pass23LoginStrength = 'lite' | 'standard' | 'strong';
+
+export interface Pass23PkcePair {
+  /** High-entropy PKCE verifier — store in sessionStorage/httpOnly cookie and submit to `/oidc/token`. */
+  codeVerifier: string;
+  /** Base64url-encoded SHA-256 challenge (`S256`) sent to `/oidc/authorize`. */
+  codeChallenge: string;
+  codeChallengeMethod: 'S256';
+}
+
+export interface Build23PassLoginUrlOptions {
+  /** 23Pass Login / OIDC Client ID (`p23oidc_...`) from `app.23pass.com.au/admin?tab=login`. */
+  clientId: string;
+  /** Registered callback URL for your app (must match Allowed Redirect URIs exactly). */
+  redirectUri: string;
+  /** PKCE S256 `code_challenge` generated via `generate23PassPkcePair()`. */
+  codeChallenge: string;
+  /** Anti-CSRF state parameter verified on callback. */
+  state: string;
+  /** Optional OIDC nonce verified inside the signed `id_token`. */
+  nonce?: string;
+  /** OIDC scopes (defaults to `'openid profile pass23:assurance'`). */
+  scope?: string;
+  /** Optional minimum assurance floor (`'lite'` | `'standard'` | `'strong'`), sent as `acr_values`. */
+  minStrength?: Pass23LoginStrength;
+  /** Optional OIDC `prompt` hint (e.g. `'login'` to force fresh authentication). */
+  prompt?: string;
+  /** Optional override for the 23Pass issuer origin (defaults to `https://auth.23pass.com`). */
+  authOrigin?: string;
+}
+
+export interface Create23PassLoginRequestOptions {
+  /** 23Pass Login / OIDC Client ID (`p23oidc_...`) from `app.23pass.com.au/admin?tab=login`. */
+  clientId: string;
+  /** Registered callback URL for your app (must match Allowed Redirect URIs exactly). */
+  redirectUri: string;
+  /** OIDC scopes (defaults to `'openid profile pass23:assurance'`). */
+  scope?: string;
+  /** Optional minimum assurance floor (`'lite'` | `'standard'` | `'strong'`). */
+  minStrength?: Pass23LoginStrength;
+  /** Optional OIDC `prompt` hint. */
+  prompt?: string;
+  /** Optional custom anti-CSRF `state` (randomly generated if omitted). */
+  state?: string;
+  /** Optional custom OIDC `nonce` (randomly generated if omitted). */
+  nonce?: string;
+  /** Optional override for the 23Pass issuer origin (defaults to `https://auth.23pass.com`). */
+  authOrigin?: string;
+}
+
+export interface Pass23LoginRequest extends Pass23PkcePair {
+  /** Full authorization URL to navigate the user to (`https://auth.23pass.com/oidc/authorize?...`). */
+  authorizeUrl: string;
+  /** Canonical issuer origin (`https://auth.23pass.com`). */
+  issuer: string;
+  /** Anti-CSRF state parameter to persist and compare on callback. */
+  state: string;
+  /** OIDC nonce parameter to persist and verify in the `id_token`. */
+  nonce: string;
+}
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function randomBase64Url(byteLength: number): string {
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error('23Pass Login PKCE requires Web Crypto (crypto.getRandomValues)');
+  }
+  const bytes = new Uint8Array(byteLength);
+  cryptoObj.getRandomValues(bytes);
+  return encodeBase64Url(bytes);
+}
+
+/**
+ * Generates an RFC 7636 PKCE `S256` verifier/challenge pair using Web Crypto.
+ */
+export async function generate23PassPkcePair(): Promise<Pass23PkcePair> {
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj?.subtle || typeof cryptoObj.subtle.digest !== 'function') {
+    throw new Error('23Pass Login PKCE requires Web Crypto SubtleCrypto (crypto.subtle.digest)');
+  }
+  const codeVerifier = randomBase64Url(32);
+  const digest = await cryptoObj.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+  const codeChallenge = encodeBase64Url(new Uint8Array(digest));
+  return {
+    codeVerifier,
+    codeChallenge,
+    codeChallengeMethod: 'S256',
+  };
+}
+
+/**
+ * Builds a standards-compliant 23Pass Login (`"Continue with 23Pass"`) OIDC authorization URL
+ * with mandatory PKCE `S256`, `state`, and optional `acr_values` strength step-up.
+ */
+export function build23PassLoginUrl(options: Build23PassLoginUrlOptions): string {
+  const clientId = options.clientId.trim();
+  const redirectUri = options.redirectUri.trim();
+  const codeChallenge = options.codeChallenge.trim();
+  const state = options.state.trim();
+  if (!clientId) throw new Error('23Pass Login requires a non-empty clientId');
+  if (!redirectUri) throw new Error('23Pass Login requires a non-empty redirectUri');
+  if (!codeChallenge) throw new Error('23Pass Login requires a non-empty PKCE S256 codeChallenge');
+  if (!state) throw new Error('23Pass Login requires a non-empty CSRF state');
+
+  const issuer = normalizeOrigin(options.authOrigin);
+  const url = new URL(`${issuer}/oidc/authorize`);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', clientId);
+  url.searchParams.set('redirect_uri', redirectUri);
+  const scope = (options.scope ?? 'openid profile pass23:assurance').trim() || 'openid';
+  const scopeTokens = scope.split(/\s+/).filter(Boolean);
+  if (!scopeTokens.includes('openid')) {
+    scopeTokens.unshift('openid');
+  }
+  url.searchParams.set('scope', scopeTokens.join(' '));
+  url.searchParams.set('code_challenge', codeChallenge);
+  url.searchParams.set('code_challenge_method', 'S256');
+  url.searchParams.set('state', state);
+  if (options.nonce?.trim()) {
+    url.searchParams.set('nonce', options.nonce.trim());
+  }
+  if (options.minStrength) {
+    url.searchParams.set('acr_values', `urn:23pass:strength:${options.minStrength}`);
+  }
+  if (options.prompt?.trim()) {
+    url.searchParams.set('prompt', options.prompt.trim());
+  }
+  return url.toString();
+}
+
+/**
+ * Generates PKCE `S256`, CSRF `state`, OIDC `nonce`, and a ready-to-redirect
+ * 23Pass Login (`"Continue with 23Pass"`) authorization URL in one call.
+ */
+export async function create23PassLoginRequest(
+  options: Create23PassLoginRequestOptions,
+): Promise<Pass23LoginRequest> {
+  const issuer = normalizeOrigin(options.authOrigin);
+  const pkce = await generate23PassPkcePair();
+  const state = options.state?.trim() || randomBase64Url(24);
+  const nonce = options.nonce?.trim() || randomBase64Url(24);
+  const authorizeUrl = build23PassLoginUrl({
+    clientId: options.clientId,
+    redirectUri: options.redirectUri,
+    codeChallenge: pkce.codeChallenge,
+    state,
+    nonce,
+    scope: options.scope,
+    minStrength: options.minStrength,
+    prompt: options.prompt,
+    authOrigin: issuer,
+  });
+  return {
+    ...pkce,
+    authorizeUrl,
+    issuer,
+    state,
+    nonce,
+  };
 }

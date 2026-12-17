@@ -13,4 +13,4 @@ We aim to acknowledge reports within 24 hours and provide a remediation timeline
 ## Security Boundaries
 
 - `@23pass/js` operates exclusively with your public publishable `siteKey` (`pk_live_...`) and strictly checks `event.origin === authOrigin` on popup `postMessage` handoffs.
-- Tokens returned by `verifyWith23Pass()` must always be redeemed server-side via `POST https://auth.23pass.com.au/api/v1/verify` (which enforces cryptographic verification, domain audience binding, and atomic one-time replay protection).
+- Tokens returned by `verifyWith23Pass()` must always be redeemed server-side via `POST https://auth.23pass.com/api/v1/verify` (which enforces cryptographic verification, domain audience binding, and atomic one-time replay protection).

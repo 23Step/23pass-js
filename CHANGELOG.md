@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 — 2026-12-17
+
+- Added zero-dependency **23Pass Login** (`"Continue with 23Pass"` OIDC + PKCE `S256`) helpers: `generate23PassPkcePair()`, `build23PassLoginUrl()`, and `create23PassLoginRequest()`.
+- Updated default `DEFAULT_AUTH_ORIGIN` to `https://auth.23pass.com` (apex RP ID `23pass.com` for cross-subdomain Passkeys).
+- Updated README with 23Pass Login & Action Widget examples.
+
 ## 2.0.0 — 2026-12-14
 
 - Initial open-source release of `@23pass/js` (MIT License).
