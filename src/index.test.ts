@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  build23PassIdentityUrl,
   build23PassLoginUrl,
   check23PassStatus,
   create23PassLoginRequest,
@@ -110,5 +111,119 @@ describe('@23pass/js Action Widget Browser SDK', () => {
         state: 's',
       }),
     ).toThrow(/clientId/i);
+  });
+
+  it('enforces HTTPS authOrigin, verifies verify_url origin before window.open, and checks event.source === popup (MED-20)', async () => {
+    // 1. Rejects non-HTTPS non-localhost authOrigin
+    await expect(
+      check23PassStatus({
+        siteKey: 'pk_live_demo',
+        authOrigin: 'http://evil.example.com',
+      }),
+    ).rejects.toThrow(/https/i);
+
+    // Localhost http:// is still allowed for local dev
+    const localUrl = build23PassLoginUrl({
+      clientId: 'p23oidc_local',
+      redirectUri: 'http://localhost:3000/cb',
+      codeChallenge: 'chal',
+      state: 'st',
+      authOrigin: 'http://localhost:8788',
+    });
+    expect(localUrl.startsWith('http://localhost:8788/oidc/authorize?')).toBe(true);
+
+    // 2. Rejects cross-origin verify_url BEFORE calling window.open
+    const origWindow = (globalThis as { window?: unknown }).window;
+    let openedUrl: string | null = null;
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const fakePopup = { closed: false, close() {} };
+    (globalThis as { window?: unknown }).window = {
+      screen: { width: 1280, height: 800 },
+      location: { href: 'https://shop.example.com.au/pay', assign() {} },
+      open(u: string) {
+        openedUrl = u;
+        return fakePopup;
+      },
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      addEventListener(_type: string, fn: (ev: MessageEvent) => void) {
+        listeners.push(fn);
+      },
+      removeEventListener(_type: string, fn: (ev: MessageEvent) => void) {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    try {
+      await expect(
+        verifyWith23Pass({
+          siteKey: 'pk_live_demo',
+          authOrigin: 'https://auth.23pass.com',
+          fetchImpl: async () =>
+            Response.json({
+              action: 'verify',
+              mode: 'enforce',
+              site_key: 'pk_live_demo',
+              hostname: 'shop.example.com.au',
+              verify_url: 'https://evil-phish.example.com/verify',
+            }),
+        }),
+      ).rejects.toThrow(/origin/i);
+      expect(openedUrl).toBeNull();
+
+      // 3. Ignores postMessage from wrong event.source even with matching origin; accepts only from popup
+      const proofPromise = verifyWith23Pass({
+        siteKey: 'pk_live_demo',
+        authOrigin: 'https://auth.23pass.com',
+        fetchImpl: async () =>
+          Response.json({
+            action: 'verify',
+            mode: 'enforce',
+            site_key: 'pk_live_demo',
+            hostname: 'shop.example.com.au',
+            verify_url: 'https://auth.23pass.com/verify?site_key=pk_live_demo',
+          }),
+      });
+      // Wait a tick for listener registration
+      await new Promise((r) => setTimeout(r, 10));
+      expect(listeners).toHaveLength(1);
+      // Spoofed message from a different frame (wrong source)
+      listeners[0]!({
+        origin: 'https://auth.23pass.com',
+        source: {},
+        data: { type: '23pass:verified', token: 'spoofed-tok' },
+      } as unknown as MessageEvent);
+      // Real message from the opened popup
+      listeners[0]!({
+        origin: 'https://auth.23pass.com',
+        source: fakePopup,
+        data: { type: '23pass:verified', token: 'legit-tok', country: 'AU' },
+      } as unknown as MessageEvent);
+
+      const proof = await proofPromise;
+      expect(proof.token).toBe('legit-tok');
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+  });
+
+  it('builds hosted and popup 23Pass Identity session URLs cleanly', () => {
+    const redirectUrl = build23PassIdentityUrl({
+      sessionId: 'ids_demo_01',
+      clientSecret: 'ids_sec_secret_123',
+    });
+    expect(redirectUrl).toBe(
+      'https://auth.23pass.com/id/ids_demo_01?client_secret=ids_sec_secret_123',
+    );
+
+    const popupUrl = build23PassIdentityUrl({
+      sessionId: 'ids_demo_01',
+      clientSecret: 'ids_sec_secret_123',
+      authOrigin: 'https://auth.example.com/',
+      mode: 'popup',
+    });
+    expect(popupUrl).toBe(
+      'https://auth.example.com/id/ids_demo_01?client_secret=ids_sec_secret_123&mode=popup',
+    );
   });
 });

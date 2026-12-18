@@ -1,10 +1,11 @@
 # @23pass/js — Official 23Pass Browser SDK
 
-Zero-dependency TypeScript / ES module client for **[23Pass](https://23pass.com.au)** — covering both the **Action Widget** (step-up 3FA & Australian human verification on forms) and **23Pass Login** (`"Continue with 23Pass"` passwordless OIDC + PKCE sign-in) with zero DNS changes.
+Zero-dependency TypeScript / ES module client for **[23Pass](https://23pass.com.au)** — covering **23Pass Identity** (Stripe-Identity-style hosted & modal AU verification sessions), the **Action Widget** (step-up 3FA & Australian human verification on forms), and **23Pass Login** (`"Continue with 23Pass"` passwordless OIDC + PKCE sign-in) with zero DNS changes.
 
 ## Features
 
-- **Zero runtime dependencies** (~2.5 kB gzipped).
+- **Zero runtime dependencies** (~3 kB gzipped).
+- **23Pass Identity (`verifyIdentityWith23Pass`, `build23PassIdentityUrl`):** Launches a centered `auth.23pass.com/id/:sessionId` modal (with graceful full-page redirect fallback) for programmable AU Photo ID + 3D Selfie, Age 18+/custom, APRA Bank + ID, or Australian Human verification sessions — with strict `event.origin === authOrigin` and `session_id` matching on `postMessage`.
 - **23Pass Login (OIDC + PKCE `S256`):** One-call `create23PassLoginRequest()` generates Web Crypto PKCE `S256` verifiers, CSRF `state`, OIDC `nonce`, and a ready-to-redirect `https://auth.23pass.com/oidc/authorize` URL with `lite`, `standard`, or `strong` assurance (`acr_values`).
 - **Action Widget silent AU fast-path:** Calls `GET /api/v1/sdk/check` first so domestic Australian residential visitors in `foreign_only` mode (or Monitor Mode) receive an instant one-time signed token with zero popups.
 - **Origin-verified popup handoff:** Opens a centered `auth.23pass.com/verify` popup when interactive verification is needed and strictly verifies `event.origin === authOrigin` before accepting the `postMessage` token.
@@ -58,6 +59,28 @@ if (status.action === 'pass' && status.token) {
 }
 ```
 
+### 23Pass Identity (Hosted & Modal Verification Sessions)
+
+Create a Verification Session on your backend via `@23pass/node` (`createIdentitySession`), `pass23` Python (`create_identity_session`), or `POST https://auth.23pass.com/api/v1/identity/sessions`, then pass the returned `sessionId` and `clientSecret` to `verifyIdentityWith23Pass()`:
+
+```ts
+import { verifyIdentityWith23Pass } from '@23pass/js';
+
+const { id, client_secret } = await fetch('/api/identity/start', { method: 'POST' }).then((r) =>
+  r.json(),
+);
+
+const outcome = await verifyIdentityWith23Pass({
+  sessionId: id,
+  clientSecret: client_secret,
+  mode: 'modal', // or 'redirect'
+});
+
+if (outcome.status === 'verified') {
+  // Confirm final Verification Report server-side via GET /api/v1/identity/sessions/:id or signed webhook
+}
+```
+
 ### 23Pass Login ("Continue with 23Pass" — OIDC + PKCE)
 
 Let verified Australians sign in passwordlessly with a 1-Tap Passkey and receive a privacy-preserving pairwise `sub` plus verified `kyc_strength` (`lite`, `standard`, or `strong`):
@@ -85,8 +108,8 @@ On `/auth/callback`, verify `state` matches and exchange the `code` + `codeVerif
 
 ## Security
 
-- **Always verify returned tokens server-side** using `POST https://auth.23pass.com/api/v1/verify` (Action Widget) or `exchangePass23LoginCode` / `RS256` JWKS verification against `https://auth.23pass.com/.well-known/oidc-jwks.json` (23Pass Login). Never trust client-side browser results alone.
-- **Only use publishable IDs (`pk_live_...` or `p23oidc_...`) in the browser.** Never expose `PASS23_SECRET_KEY` (`sk_live_...`) or confidential `PASS23_CLIENT_SECRET` values in frontend code.
+- **Always verify returned tokens and Identity sessions server-side** using `GET https://auth.23pass.com/api/v1/identity/sessions/:id` / signed `X-23Pass-Signature` webhooks (23Pass Identity), `POST https://auth.23pass.com/api/v1/verify` (Action Widget), or `exchangePass23LoginCode` / `RS256` JWKS verification against `https://auth.23pass.com/.well-known/oidc-jwks.json` (23Pass Login). Never trust client-side browser results alone.
+- **Only use publishable IDs (`pk_live_...`, `p23oidc_...`) or per-session `client_secret` (`ids_secret_...`) in the browser.** Never expose `PASS23_SECRET_KEY` (`sk_live_...`) or confidential `PASS23_CLIENT_SECRET` values in frontend code.
 - See [SECURITY.md](./SECURITY.md) for responsible disclosure.
 
 ## Documentation & License

@@ -37,7 +37,22 @@ export interface Pass23BrowserProof {
 }
 
 function normalizeOrigin(raw?: string): string {
-  return (raw || DEFAULT_AUTH_ORIGIN).trim().replace(/\/+$/, '');
+  const candidate = (raw || DEFAULT_AUTH_ORIGIN).trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error('23Pass SDK requires a valid authOrigin URL');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('23Pass authOrigin must not contain credentials');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
+    throw new Error('23Pass authOrigin must use https:// (http:// is only allowed for localhost)');
+  }
+  return parsed.origin;
 }
 
 async function fetchWithTimeout(
@@ -116,13 +131,22 @@ export async function verifyWith23Pass(
   if (!data.verify_url) {
     throw new Error('23Pass did not return a verify_url');
   }
+  let parsedVerifyUrl: URL;
+  try {
+    parsedVerifyUrl = new URL(data.verify_url);
+  } catch {
+    throw new Error('23Pass returned an invalid verify_url');
+  }
+  if (parsedVerifyUrl.origin !== authOrigin) {
+    throw new Error('23Pass verify_url origin does not match configured authOrigin');
+  }
 
   const width = 480;
   const height = 720;
   const left = Math.max(0, Math.round((window.screen.width - width) / 2));
   const top = Math.max(0, Math.round((window.screen.height - height) / 2));
   const popup = window.open(
-    data.verify_url,
+    parsedVerifyUrl.toString(),
     'pass23_verify_popup',
     `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
   );
@@ -154,6 +178,7 @@ export async function verifyWith23Pass(
 
     function onMessage(event: MessageEvent) {
       if (event.origin !== authOrigin) return;
+      if (event.source !== popup) return;
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === '23pass:verified' && typeof msg.token === 'string' && msg.token) {
@@ -351,4 +376,145 @@ export async function create23PassLoginRequest(
     state,
     nonce,
   };
+}
+
+export interface VerifyIdentityWith23PassOptions {
+  /** Identity Verification Session ID returned by `POST /api/v1/identity/sessions` (`ids_...`). */
+  sessionId: string;
+  /** Client-safe secret returned by `POST /api/v1/identity/sessions` (`ids_sec_...`). */
+  clientSecret: string;
+  /** Optional hosted session URL returned by the API (defaults to `authOrigin/id/:id?client_secret=...`). */
+  url?: string;
+  /** Optional override for the 23Pass verification origin (defaults to `https://auth.23pass.com`). */
+  authOrigin?: string;
+  /** If popups are blocked, fall back to a full-page redirect (default true). */
+  fallbackRedirect?: boolean;
+}
+
+export interface Pass23IdentitySessionResult {
+  sessionId: string;
+  status: 'verified' | 'canceled' | 'expired';
+  receiptHash: string | null;
+  verifiedScopes: string[];
+  reusedPasskeyNetwork: boolean;
+}
+
+/**
+ * Builds the hosted 23Pass Identity verification URL (`https://auth.23pass.com/id/<sessionId>?client_secret=...`).
+ */
+export function build23PassIdentityUrl(options: {
+  sessionId: string;
+  clientSecret: string;
+  authOrigin?: string;
+  mode?: 'popup' | 'redirect';
+}): string {
+  const sessionId = options.sessionId.trim();
+  const clientSecret = options.clientSecret.trim();
+  if (!sessionId) throw new Error('23Pass Identity requires a non-empty sessionId');
+  if (!clientSecret) throw new Error('23Pass Identity requires a non-empty clientSecret');
+  const authOrigin = normalizeOrigin(options.authOrigin);
+  const url = new URL(`${authOrigin}/id/${encodeURIComponent(sessionId)}`);
+  url.searchParams.set('client_secret', clientSecret);
+  if (options.mode === 'popup') {
+    url.searchParams.set('mode', 'popup');
+  }
+  return url.toString();
+}
+
+/**
+ * Opens a 23Pass Identity verification session in a centered popup modal and resolves
+ * when the visitor completes or cancels verification via an origin-verified `postMessage` handoff.
+ * Returning Australians complete in 1 tap with a saved 23Pass Passkey.
+ */
+export async function verifyIdentityWith23Pass(
+  options: VerifyIdentityWith23PassOptions,
+): Promise<Pass23IdentitySessionResult> {
+  if (typeof window === 'undefined') {
+    throw new Error('Interactive 23Pass Identity verification requires a browser window');
+  }
+  const sessionId = options.sessionId.trim();
+  const clientSecret = options.clientSecret.trim();
+  if (!sessionId) throw new Error('23Pass Identity requires a non-empty sessionId');
+  if (!clientSecret) throw new Error('23Pass Identity requires a non-empty clientSecret');
+
+  const authOrigin = normalizeOrigin(options.authOrigin);
+  let popupUrl: string;
+  let expectedOrigin = authOrigin;
+  if (options.url?.trim()) {
+    const parsed = new URL(options.url.trim());
+    parsed.searchParams.set('mode', 'popup');
+    popupUrl = parsed.toString();
+    expectedOrigin = parsed.origin;
+  } else {
+    popupUrl = build23PassIdentityUrl({
+      sessionId,
+      clientSecret,
+      authOrigin,
+      mode: 'popup',
+    });
+  }
+
+  const width = 500;
+  const height = 740;
+  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
+  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
+  const popup = window.open(
+    popupUrl,
+    'pass23_identity_popup',
+    `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
+  );
+
+  if (!popup) {
+    if (options.fallbackRedirect !== false) {
+      const redirectUrl = options.url?.trim() || build23PassIdentityUrl({ sessionId, clientSecret, authOrigin });
+      window.location.assign(redirectUrl);
+      return new Promise<Pass23IdentitySessionResult>(() => undefined);
+    }
+    throw new Error('Popup blocked by browser. Allow popups to complete 23Pass Identity verification.');
+  }
+
+  return new Promise<Pass23IdentitySessionResult>((resolve, reject) => {
+    let settled = false;
+    const poll = window.setInterval(() => {
+      if (popup.closed && !settled) {
+        cleanup();
+        reject(new Error('23Pass Identity window closed before completion'));
+      }
+    }, 400);
+
+    function cleanup() {
+      settled = true;
+      window.clearInterval(poll);
+      window.removeEventListener('message', onMessage);
+    }
+
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== expectedOrigin) return;
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === '23pass:identity_session' && msg.session_id === sessionId) {
+        cleanup();
+        try {
+          popup?.close();
+        } catch {
+          // ignore
+        }
+        const status =
+          msg.status === 'verified' || msg.status === 'canceled' || msg.status === 'expired'
+            ? msg.status
+            : 'canceled';
+        resolve({
+          sessionId,
+          status,
+          receiptHash: typeof msg.receipt_hash === 'string' ? msg.receipt_hash : null,
+          verifiedScopes: Array.isArray(msg.verified_scopes)
+            ? msg.verified_scopes.filter((s): s is string => typeof s === 'string')
+            : [],
+          reusedPasskeyNetwork: Boolean(msg.reused_passkey_network),
+        });
+      }
+    }
+
+    window.addEventListener('message', onMessage);
+  });
 }
