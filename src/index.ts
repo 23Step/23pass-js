@@ -55,6 +55,27 @@ function normalizeOrigin(raw?: string): string {
   return parsed.origin;
 }
 
+function validateVerifyUrl(rawUrl: string, expectedOrigin: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('23Pass verification URL is invalid');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
+    throw new Error('23Pass verification URL must use https:// (http:// is only allowed for localhost)');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('23Pass verification URL must not contain credentials');
+  }
+  if (parsed.origin !== expectedOrigin) {
+    throw new Error('23Pass verification URL origin does not match configured authOrigin');
+  }
+  return parsed.toString();
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -235,6 +256,8 @@ export interface Build23PassLoginUrlOptions {
   scope?: string;
   /** Optional minimum assurance floor (`'lite'` | `'standard'` | `'strong'`), sent as `acr_values`. */
   minStrength?: Pass23LoginStrength;
+  /** Optional physical FIDO2 USB/NFC security key (AAL3 / 4FA) requirement, encoded into `acr_values`. */
+  requireHardwareKey?: boolean;
   /** Optional OIDC `prompt` hint (e.g. `'login'` to force fresh authentication). */
   prompt?: string;
   /** Optional override for the 23Pass issuer origin (defaults to `https://auth.23pass.com`). */
@@ -250,6 +273,8 @@ export interface Create23PassLoginRequestOptions {
   scope?: string;
   /** Optional minimum assurance floor (`'lite'` | `'standard'` | `'strong'`). */
   minStrength?: Pass23LoginStrength;
+  /** Optional physical FIDO2 USB/NFC security key (AAL3 / 4FA) requirement, encoded into `acr_values`. */
+  requireHardwareKey?: boolean;
   /** Optional OIDC `prompt` hint. */
   prompt?: string;
   /** Optional custom anti-CSRF `state` (randomly generated if omitted). */
@@ -339,7 +364,14 @@ export function build23PassLoginUrl(options: Build23PassLoginUrlOptions): string
     url.searchParams.set('nonce', options.nonce.trim());
   }
   if (options.minStrength) {
-    url.searchParams.set('acr_values', `urn:23pass:strength:${options.minStrength}`);
+    url.searchParams.set(
+      'acr_values',
+      options.requireHardwareKey
+        ? `urn:23pass:strength:${options.minStrength}:hwk`
+        : `urn:23pass:strength:${options.minStrength}`,
+    );
+  } else if (options.requireHardwareKey) {
+    url.searchParams.set('acr_values', 'urn:23pass:aal:3');
   }
   if (options.prompt?.trim()) {
     url.searchParams.set('prompt', options.prompt.trim());
@@ -366,6 +398,7 @@ export async function create23PassLoginRequest(
     nonce,
     scope: options.scope,
     minStrength: options.minStrength,
+    requireHardwareKey: options.requireHardwareKey,
     prompt: options.prompt,
     authOrigin: issuer,
   });
@@ -439,13 +472,20 @@ export async function verifyIdentityWith23Pass(
 
   const authOrigin = normalizeOrigin(options.authOrigin);
   let popupUrl: string;
-  let expectedOrigin = authOrigin;
+  let redirectUrl: string;
+  const expectedOrigin = authOrigin;
   if (options.url?.trim()) {
-    const parsed = new URL(options.url.trim());
+    const validatedUrl = validateVerifyUrl(options.url.trim(), authOrigin);
+    const parsed = new URL(validatedUrl);
+    redirectUrl = parsed.toString();
     parsed.searchParams.set('mode', 'popup');
     popupUrl = parsed.toString();
-    expectedOrigin = parsed.origin;
   } else {
+    redirectUrl = build23PassIdentityUrl({
+      sessionId,
+      clientSecret,
+      authOrigin,
+    });
     popupUrl = build23PassIdentityUrl({
       sessionId,
       clientSecret,
@@ -466,7 +506,6 @@ export async function verifyIdentityWith23Pass(
 
   if (!popup) {
     if (options.fallbackRedirect !== false) {
-      const redirectUrl = options.url?.trim() || build23PassIdentityUrl({ sessionId, clientSecret, authOrigin });
       window.location.assign(redirectUrl);
       return new Promise<Pass23IdentitySessionResult>(() => undefined);
     }
@@ -490,6 +529,7 @@ export async function verifyIdentityWith23Pass(
 
     function onMessage(event: MessageEvent) {
       if (event.origin !== expectedOrigin) return;
+      if (event.source !== popup) return;
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === '23pass:identity_session' && msg.session_id === sessionId) {

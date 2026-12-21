@@ -5,6 +5,7 @@ import {
   check23PassStatus,
   create23PassLoginRequest,
   generate23PassPkcePair,
+  verifyIdentityWith23Pass,
   verifyWith23Pass,
 } from './index.js';
 
@@ -88,7 +89,7 @@ describe('@23pass/js Action Widget Browser SDK', () => {
     expect(parsed.searchParams.get('nonce')).toBe(req.nonce);
   });
 
-  it('automatically prepends openid scope and validates required 23Pass Login inputs', () => {
+  it('automatically prepends openid scope and validates required 23Pass Login inputs', async () => {
     const url = build23PassLoginUrl({
       clientId: 'p23oidc_spa',
       redirectUri: 'https://spa.example.com.au/cb',
@@ -111,6 +112,27 @@ describe('@23pass/js Action Widget Browser SDK', () => {
         state: 's',
       }),
     ).toThrow(/clientId/i);
+
+    const hwkStrongUrl = new URL(
+      build23PassLoginUrl({
+        clientId: 'p23oidc_spa',
+        redirectUri: 'https://spa.example.com.au/cb',
+        codeChallenge: 'challenge_123',
+        state: 'state_123',
+        scope: 'openid profile email pass23:assurance',
+        minStrength: 'strong',
+        requireHardwareKey: true,
+      }),
+    );
+    expect(hwkStrongUrl.searchParams.get('scope')).toBe('openid profile email pass23:assurance');
+    expect(hwkStrongUrl.searchParams.get('acr_values')).toBe('urn:23pass:strength:strong:hwk');
+
+    const aal3Req = await create23PassLoginRequest({
+      clientId: 'p23oidc_spa',
+      redirectUri: 'https://spa.example.com.au/cb',
+      requireHardwareKey: true,
+    });
+    expect(new URL(aal3Req.authorizeUrl).searchParams.get('acr_values')).toBe('urn:23pass:aal:3');
   });
 
   it('enforces HTTPS authOrigin, verifies verify_url origin before window.open, and checks event.source === popup (MED-20)', async () => {
@@ -225,5 +247,66 @@ describe('@23pass/js Action Widget Browser SDK', () => {
     expect(popupUrl).toBe(
       'https://auth.example.com/id/ids_demo_01?client_secret=ids_sec_secret_123&mode=popup',
     );
+  });
+
+  it('rejects javascript: and cross-origin URLs and enforces event.source === popup in verifyIdentityWith23Pass', async () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const fakePopup = { closed: false, close: () => undefined };
+    (globalThis as { window?: unknown }).window = {
+      screen: { width: 1200, height: 800 },
+      location: { href: 'https://rp.example.com.au/verify', assign: () => undefined },
+      open: () => fakePopup,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+      addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+        if (type === 'message') listeners.push(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+        const idx = listeners.indexOf(fn);
+        if (type === 'message' && idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    try {
+      await expect(
+        verifyIdentityWith23Pass({
+          sessionId: 'ids_01',
+          clientSecret: 'ids_sec_01',
+          url: 'javascript:alert(1)',
+        }),
+      ).rejects.toThrow(/https:\/\//i);
+
+      await expect(
+        verifyIdentityWith23Pass({
+          sessionId: 'ids_01',
+          clientSecret: 'ids_sec_01',
+          url: 'https://evil.example/id/ids_01?client_secret=ids_sec_01',
+        }),
+      ).rejects.toThrow(/origin/i);
+
+      const promise = verifyIdentityWith23Pass({
+        sessionId: 'ids_01',
+        clientSecret: 'ids_sec_01',
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(listeners).toHaveLength(1);
+      // Forged message from another window on same origin must be ignored
+      listeners[0]!({
+        origin: 'https://auth.23pass.com',
+        source: {},
+        data: { type: '23pass:identity_session', session_id: 'ids_01', status: 'verified' },
+      } as unknown as MessageEvent);
+      // Real message from opened popup resolves
+      listeners[0]!({
+        origin: 'https://auth.23pass.com',
+        source: fakePopup,
+        data: { type: '23pass:identity_session', session_id: 'ids_01', status: 'verified', strength: 'strong' },
+      } as unknown as MessageEvent);
+      const res = await promise;
+      expect(res.sessionId).toBe('ids_01');
+      expect(res.status).toBe('verified');
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
   });
 });

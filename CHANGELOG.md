@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.0 — 2026-12-21
+
+- Added `requireHardwareKey` option to `build23PassLoginUrl()` and `create23PassLoginRequest()` to enforce Physical Security Key (FIDO2 / AAL3 / 4FA) verification via `acr_values` (`urn:23pass:strength:<tier>:hwk` or `urn:23pass:aal:3`).
+- Documented the optional `email` OIDC scope (`openid profile email pass23:assurance`) and streamlined `authOrigin` credential validation.
+
 ## 2.2.0 — 2026-12-18
 
 - Added **23Pass Identity** browser helpers: `build23PassIdentityUrl()` and `verifyIdentityWith23Pass()` (centered modal popup with origin + session-ID verified `postMessage` and automatic popup-blocker redirect fallback).

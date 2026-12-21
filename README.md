@@ -1,14 +1,14 @@
-# @23pass/js — Official 23Pass Browser SDK
+# @23pass/js — Official 23Pass™ Browser SDK
 
-Zero-dependency TypeScript / ES module client for **[23Pass](https://23pass.com.au)** — covering **23Pass Identity** (Stripe-Identity-style hosted & modal AU verification sessions), the **Action Widget** (step-up 3FA & Australian human verification on forms), and **23Pass Login** (`"Continue with 23Pass"` passwordless OIDC + PKCE sign-in) with zero DNS changes.
+Zero-dependency TypeScript / ES module client for **[23Pass™](https://23pass.com.au)** — covering **23Pass Identity** (Stripe-Identity-style hosted & modal AU verification sessions), the **Action Widget** (step-up 3FA & Australian human verification on forms), and **23Pass™ Login** (`"Continue with 23Pass™"` passwordless OIDC + PKCE sign-in) with zero DNS changes.
 
 ## Features
 
 - **Zero runtime dependencies** (~3 kB gzipped).
-- **23Pass Identity (`verifyIdentityWith23Pass`, `build23PassIdentityUrl`):** Launches a centered `auth.23pass.com/id/:sessionId` modal popup (with automatic popup-blocker redirect fallback via `fallbackRedirect`, default `true`) for programmable AU Photo ID + 3D Selfie, Age 18+/custom, APRA Bank + ID, or Australian Human verification sessions — with strict `event.origin` and `session_id` matching on `postMessage`.
-- **23Pass Login (OIDC + PKCE `S256`):** One-call `create23PassLoginRequest()` generates Web Crypto PKCE `S256` verifiers, CSRF `state`, OIDC `nonce`, and a ready-to-redirect `https://auth.23pass.com/oidc/authorize` URL with `lite`, `standard`, or `strong` assurance (`acr_values`).
+- **23Pass Identity (`verifyIdentityWith23Pass`, `build23PassIdentityUrl`):** Launches a centered `auth.23pass.com/id/:sessionId` modal popup (with automatic popup-blocker redirect fallback via `fallbackRedirect`, default `true`) for programmable AU Photo ID + 3D Selfie, Age 18+/custom, APRA Bank + ID, or Australian Human verification sessions — with strict `authOrigin` validation, `event.origin` matching, and `event.source === popup` verification on `postMessage`.
+- **23Pass™ Login (OIDC + PKCE `S256`):** One-call `create23PassLoginRequest()` generates Web Crypto PKCE `S256` verifiers, CSRF `state`, OIDC `nonce`, and a ready-to-redirect `https://auth.23pass.com/oidc/authorize` URL with `lite`, `standard`, or `strong` assurance, optional `requireHardwareKey: true` (FIDO2 USB/NFC · AAL3 / 4FA), and optional `email` scope (`openid profile email pass23:assurance`).
 - **Action Widget silent AU fast-path:** Calls `GET /api/v1/sdk/check` first so domestic Australian residential visitors in `foreign_only` mode (or Monitor Mode) receive an instant one-time signed token with zero popups.
-- **Origin-verified popup handoff:** Opens a centered `auth.23pass.com/verify` popup when interactive verification is needed and strictly verifies `event.origin === authOrigin` before accepting the `postMessage` token.
+- **Origin-verified popup handoff:** Opens a centered `auth.23pass.com/verify` popup when interactive verification is needed and strictly verifies `event.origin === authOrigin` and `event.source === popup` before accepting the `postMessage` token.
 - **Graceful popup-blocker fallback:** Optionally falls back to a full-page redirect if browser popups are blocked.
 
 ## Installation
@@ -81,9 +81,9 @@ if (outcome.status === 'verified') {
 }
 ```
 
-### 23Pass Login ("Continue with 23Pass" — OIDC + PKCE)
+### 23Pass™ Login ("Continue with 23Pass™" — OIDC + PKCE)
 
-Let verified Australians sign in passwordlessly with a 1-Tap Passkey and receive a privacy-preserving pairwise `sub` plus verified `kyc_strength` (`lite`, `standard`, or `strong`):
+Let verified Australians sign in passwordlessly with a 1-Tap Passkey and receive a privacy-preserving pairwise `sub`, verified `kyc_strength` (`lite`, `standard`, or `strong`), optional FIDO2 `hardware_key_verified`, and optional verified `email`:
 
 ```ts
 import { create23PassLoginRequest } from '@23pass/js';
@@ -92,7 +92,9 @@ async function start23PassLogin() {
   const login = await create23PassLoginRequest({
     clientId: 'p23oidc_your_client_id',
     redirectUri: `${window.location.origin}/auth/callback`,
+    scope: 'openid profile email pass23:assurance', // include `email` only if your app needs a verified email
     minStrength: 'standard', // 'lite' | 'standard' | 'strong'
+    requireHardwareKey: false, // set true to enforce FIDO2 USB/NFC security key (AAL3 / 4FA)
   });
 
   // Persist PKCE verifier, state, and nonce across the redirect
