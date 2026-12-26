@@ -1,7 +1,7 @@
 {
   "name": "@23pass/js",
   "version": "2.3.0",
-  "description": "Official 23Pass Browser SDK — Zero-dependency 23Pass Identity modal/redirect, Action Widget & 23Pass Login (OIDC + PKCE) client for Australian human identity",
+  "description": "Official 23Pass Browser SDK — Zero-dependency 23Pass Identity modal/redirect, Site Guard Action Guard & 23Pass Login (OIDC + PKCE) client for Australian human identity",
   "license": "MIT",
   "author": "23Pass <support@23pass.com.au>",
   "homepage": "https://23pass.com.au/docs",

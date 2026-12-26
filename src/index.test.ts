@@ -9,7 +9,7 @@ import {
   verifyWith23Pass,
 } from './index.js';
 
-describe('@23pass/js Action Widget Browser SDK', () => {
+describe('@23pass/js Action Guard Browser SDK', () => {
   it('resolves immediately with a silent token when AU domestic fast-path succeeds', async () => {
     const fakeFetch: typeof fetch = async (input) => {
       const url = String(input);

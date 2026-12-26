@@ -125,7 +125,7 @@ export async function check23PassStatus(
 }
 
 /**
- * Verifies the visitor with 23Pass Action Widget:
+ * Verifies the visitor with 23Pass Site Guard (Action Guard):
  * 1. Attempts a silent check via `/api/v1/sdk/check` (0 popups for AU residential in `foreign_only` mode).
  * 2. Otherwise opens a centered popup to `auth.23pass.com/verify` and resolves with the one-time
  *    signed `token` via an origin-verified `postMessage` handoff.
