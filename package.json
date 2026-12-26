@@ -1,7 +1,7 @@
 {
   "name": "@23pass/js",
-  "version": "2.3.0",
-  "description": "Official 23Pass Browser SDK — Zero-dependency 23Pass Identity modal/redirect, Site Guard Action Guard & 23Pass Login (OIDC + PKCE) client for Australian human identity",
+  "version": "2.4.0",
+  "description": "Official 23Pass Browser SDK — Zero-dependency 23Pass Identity modal/redirect, Site Guard (Action Guard) & 23Pass Login (OIDC + PKCE) client for Australian & global human identity",
   "license": "MIT",
   "author": "23Pass <support@23pass.com.au>",
   "homepage": "https://23pass.com.au/docs",
@@ -16,12 +16,37 @@
     "access": "public"
   },
   "type": "module",
-  "main": "./dist/index.js",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./global": {
+      "import": {
+        "types": "./dist/global.d.ts",
+        "default": "./dist/global.js"
+      },
+      "require": {
+        "types": "./dist/cjs/global.d.ts",
+        "default": "./dist/cjs/global.js"
+      }
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "global": [
+        "./dist/global.d.ts"
+      ]
     }
   },
   "files": [
@@ -31,7 +56,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.build.json --module CommonJS --moduleResolution Node10 --outDir dist/cjs && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json', JSON.stringify({ type: 'commonjs' }) + '\\n')\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"
@@ -49,10 +74,11 @@
     "pkce",
     "3fa",
     "sdk",
-    "browser"
+    "browser",
+    "typescript"
   ],
   "devDependencies": {
     "typescript": "^5.8.3",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   }
 }

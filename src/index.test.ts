@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  build23PassActionVerifyUrl,
   build23PassIdentityUrl,
   build23PassLoginUrl,
   check23PassStatus,
   create23PassLoginRequest,
   generate23PassPkcePair,
+  normalize23PassAuthOrigin,
+  open23PassActionPopup,
+  prepare23PassAction,
+  validate23PassActionVerifyUrl,
   verifyIdentityWith23Pass,
   verifyWith23Pass,
 } from './index.js';
@@ -58,6 +63,33 @@ describe('@23pass/js Action Guard Browser SDK', () => {
     });
     expect(status.action).toBe('verify');
     expect(status.verify_url).toContain('mode=popup');
+  });
+
+  it('forwards minStrength to /api/v1/sdk/check when requesting Strong authentication', async () => {
+    let seenUrl = '';
+    const fakeFetch: typeof fetch = async (input) => {
+      seenUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          action: 'verify',
+          mode: 'enforce',
+          site_key: 'pk_live_23pass_live_support',
+          hostname: '23pass.com.au',
+          verify_url: 'https://auth.23pass.com/verify?site_key=pk_live_23pass_live_support&mode=popup&min_strength=strong',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const status = await check23PassStatus({
+      siteKey: 'pk_live_23pass_live_support',
+      minStrength: 'strong',
+      fetchImpl: fakeFetch,
+    });
+    expect(seenUrl).toBe(
+      'https://auth.23pass.com/api/v1/sdk/check?site_key=pk_live_23pass_live_support&min_strength=strong',
+    );
+    expect(status.action).toBe('verify');
   });
 
   it('rejects missing siteKey immediately', async () => {
@@ -229,13 +261,13 @@ describe('@23pass/js Action Guard Browser SDK', () => {
     }
   });
 
-  it('builds hosted and popup 23Pass Identity session URLs cleanly', () => {
+  it('builds hosted and popup 23Pass Identity session URLs cleanly with fragment #client_secret', () => {
     const redirectUrl = build23PassIdentityUrl({
       sessionId: 'ids_demo_01',
       clientSecret: 'ids_sec_secret_123',
     });
     expect(redirectUrl).toBe(
-      'https://auth.23pass.com/id/ids_demo_01?client_secret=ids_sec_secret_123',
+      'https://auth.23pass.com/id/ids_demo_01#client_secret=ids_sec_secret_123',
     );
 
     const popupUrl = build23PassIdentityUrl({
@@ -245,7 +277,7 @@ describe('@23pass/js Action Guard Browser SDK', () => {
       mode: 'popup',
     });
     expect(popupUrl).toBe(
-      'https://auth.example.com/id/ids_demo_01?client_secret=ids_sec_secret_123&mode=popup',
+      'https://auth.example.com/id/ids_demo_01?mode=popup#client_secret=ids_sec_secret_123',
     );
   });
 
@@ -305,6 +337,177 @@ describe('@23pass/js Action Guard Browser SDK', () => {
       const res = await promise;
       expect(res.sessionId).toBe('ids_01');
       expect(res.status).toBe('verified');
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+  });
+
+  it('supports failOpen on network or 5xx outages in verifyWith23Pass without masking 4xx config errors', async () => {
+    const netOutageProof = await verifyWith23Pass({
+      siteKey: 'pk_live_demo',
+      failOpen: true,
+      fetchImpl: async () => {
+        throw new Error('Failed to fetch');
+      },
+    });
+    expect(netOutageProof).toEqual({
+      token: '',
+      country: 'XX',
+      kycLane: 'fail_open',
+      kycStrength: 'lite',
+      silent: true,
+      failOpen: true,
+    });
+
+    const http503Proof = await verifyWith23Pass({
+      siteKey: 'pk_live_demo',
+      failOpen: true,
+      fetchImpl: async () => new Response(JSON.stringify({ error: 'Unavailable' }), { status: 503 }),
+    });
+    expect(http503Proof.failOpen).toBe(true);
+    expect(http503Proof.token).toBe('');
+
+    // 4xx config errors (e.g. unauthorized origin or unknown site_key) still reject even with failOpen: true
+    await expect(
+      verifyWith23Pass({
+        siteKey: 'pk_live_wrong',
+        failOpen: true,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ error: 'Unknown site_key' }), { status: 404 }),
+      }),
+    ).rejects.toThrow(/Unknown site_key/i);
+
+    // Without failOpen: true, network outages still throw
+    await expect(
+      verifyWith23Pass({
+        siteKey: 'pk_live_demo',
+        fetchImpl: async () => {
+          throw new Error('Failed to fetch');
+        },
+      }),
+    ).rejects.toThrow(/Failed to fetch/i);
+  });
+
+  it('provides CSP-safe prepare23PassAction, build23PassActionVerifyUrl, and synchronous open23PassActionPopup helpers', async () => {
+    expect(normalize23PassAuthOrigin('https://auth.23pass.com/')).toBe('https://auth.23pass.com');
+    expect(normalize23PassAuthOrigin('http://localhost:8788/')).toBe('http://localhost:8788');
+    expect(normalize23PassAuthOrigin('http://evil.example')).toBeNull();
+    expect(
+      validate23PassActionVerifyUrl(
+        'https://auth.23pass.com/verify?site_key=pk_live_demo',
+        'https://auth.23pass.com',
+      ),
+    ).toBe('https://auth.23pass.com/verify?site_key=pk_live_demo');
+    expect(
+      validate23PassActionVerifyUrl(
+        'https://auth.23pass.com/admin',
+        'https://auth.23pass.com',
+      ),
+    ).toBeNull();
+
+    const fallbackUrl = build23PassActionVerifyUrl({
+      siteKey: 'pk_live_demo',
+      pageOrigin: 'https://shop.example.com.au',
+      minStrength: 'strong',
+      reason: 'all_traffic',
+    });
+    expect(fallbackUrl).toBeTruthy();
+    const parsedFallback = new URL(fallbackUrl!);
+    expect(parsedFallback.origin).toBe('https://auth.23pass.com');
+    expect(parsedFallback.pathname).toBe('/verify');
+    expect(parsedFallback.searchParams.get('return_to')).toBe(
+      'https://shop.example.com.au/?p23_action=1&p23_site_key=pk_live_demo&min_strength=strong',
+    );
+
+    const preparedVerify = await prepare23PassAction({
+      siteKey: 'pk_live_demo',
+      minStrength: 'strong',
+      fetchImpl: async () =>
+        Response.json({
+          action: 'verify',
+          mode: 'enforce',
+          site_key: 'pk_live_demo',
+          hostname: 'shop.example.com.au',
+          country: 'AU',
+          verify_url: 'https://auth.23pass.com/verify?site_key=pk_live_demo&mode=popup&min_strength=strong',
+        }),
+    });
+    expect(preparedVerify).toEqual({
+      status: 'verify',
+      verifyUrl:
+        'https://auth.23pass.com/verify?site_key=pk_live_demo&mode=popup&min_strength=strong',
+      country: 'AU',
+    });
+
+    // Rejects spoofed verify_url origin cleanly (returns null)
+    const spoofedPrepared = await prepare23PassAction({
+      siteKey: 'pk_live_demo',
+      fetchImpl: async () =>
+        Response.json({
+          action: 'verify',
+          mode: 'enforce',
+          site_key: 'pk_live_demo',
+          hostname: 'shop.example.com.au',
+          verify_url: 'https://phish.example/verify?site_key=pk_live_demo',
+        }),
+    });
+    expect(spoofedPrepared).toBeNull();
+
+    // Silent AU pass returned directly from prepare23PassAction
+    const preparedPass = await prepare23PassAction({
+      siteKey: 'pk_live_demo',
+      fetchImpl: async () =>
+        Response.json({
+          action: 'pass',
+          mode: 'enforce',
+          site_key: 'pk_live_demo',
+          hostname: 'shop.example.com.au',
+          country: 'AU',
+          kyc_lane: 'domestic_fastpath',
+          token: 'silent.au.jwt',
+        }),
+    });
+    expect(preparedPass?.status).toBe('pass');
+    if (preparedPass?.status === 'pass') {
+      expect(preparedPass.proof.token).toBe('silent.au.jwt');
+      expect(preparedPass.proof.silent).toBe(true);
+    }
+
+    // Synchronous popup open with pre-fetched verifyUrl works without awaiting fetch first
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const fakePopup = { closed: false, close: () => undefined, focus: () => undefined };
+    let openCalls = 0;
+    (globalThis as { window?: unknown }).window = {
+      screen: { width: 1280, height: 800 },
+      location: { href: 'https://shop.example.com.au/pay', assign: () => undefined },
+      open: () => {
+        openCalls += 1;
+        return fakePopup;
+      },
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.push(fn),
+      removeEventListener: (_type: string, fn: (ev: MessageEvent) => void) => {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    try {
+      const handle = open23PassActionPopup({
+        verifyUrl: 'https://auth.23pass.com/verify?site_key=pk_live_demo&mode=popup&min_strength=strong',
+        minStrength: 'strong',
+      });
+      expect(openCalls).toBe(1);
+      expect(handle.isClosed()).toBe(false);
+      listeners[0]!({
+        origin: 'https://auth.23pass.com',
+        source: fakePopup,
+        data: { type: '23pass:verified', token: 'sync.popup.jwt', country: 'AU', kyc_strength: 'strong' },
+      } as unknown as MessageEvent);
+      const proof = await handle.promise;
+      expect(proof.token).toBe('sync.popup.jwt');
+      expect(proof.kycStrength).toBe('strong');
     } finally {
       (globalThis as { window?: unknown }).window = origWindow;
     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.0 — 2026-12-26
+
+- Added dual ESM + CommonJS builds (`exports` with `import` and `require` conditions), `sideEffects: false`, and zero-runtime `@23pass/js/global` TypeScript declarations for `window.Pass23` and DOM widget events (`pass23:ready`, `pass23:verified`, `pass23:error`).
+- Added strict-CSP Action Guard helpers (`prepare23PassAction()`, `open23PassActionPopup()`, `build23PassActionVerifyUrl()`) enabling synchronous `window.open()` inside user click handlers under `script-src 'self'`.
+- Hardened 23Pass Identity modal handoffs to pass `client_secret` via URL fragment (`#client_secret=...`) instead of query strings, preventing token leakage via referrer/proxy logs.
+- Added fail-open support for Monitor Mode onboarding and replaced regex trailing-character stripping with linear-time normalization (eliminating polynomial ReDoS risk).
+- Upgraded dev dependency `vitest` to `^4.1.12` (resolving path-traversal advisory).
+
 ## 2.3.0 — 2026-12-21
 
 - Added `requireHardwareKey` option to `build23PassLoginUrl()` and `create23PassLoginRequest()` to enforce Physical Security Key (FIDO2 / AAL3 / 4FA) verification via `acr_values` (`urn:23pass:strength:<tier>:hwk` or `urn:23pass:aal:3`).

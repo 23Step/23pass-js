@@ -59,6 +59,55 @@ if (status.action === 'pass' && status.token) {
 }
 ```
 
+### Strict `script-src 'self'` CSP & Synchronous Popup Opening (Zero External Script Tags)
+
+If your application enforces a strict Content-Security-Policy (`script-src 'self'`) and forbids third-party `<script>` tags (the exact pattern 23Pass dogfoods for its own Live Support widget on `23pass.com.au` and `app.23pass.com.au`), bundle `@23pass/js` and pre-fetch `verify_url` ahead of the user's click so `window.open()` runs synchronously without triggering browser popup blockers:
+
+```ts
+import {
+  build23PassActionVerifyUrl,
+  open23PassActionPopup,
+  prepare23PassAction,
+} from '@23pass/js';
+
+// 1. Pre-flight on component mount / drawer open (simple CORS GET -> zero preflight)
+const prepared = await prepare23PassAction({
+  siteKey: 'pk_live_your_site_key',
+  minStrength: 'strong',
+});
+
+// 2. Inside your button click handler (runs synchronously in the user gesture!)
+const verifyUrl =
+  prepared?.status === 'verify'
+    ? prepared.verifyUrl
+    : build23PassActionVerifyUrl({
+        siteKey: 'pk_live_your_site_key',
+        pageOrigin: window.location.origin,
+        minStrength: 'strong',
+      })!;
+
+const handle = open23PassActionPopup({
+  verifyUrl,
+  minStrength: 'strong',
+});
+
+const proof = await handle.promise;
+// Send proof.token to your server -> POST https://auth.23pass.com/api/v1/verify
+```
+
+**Recommended CSP & COOP headers:**
+
+```http
+# When bundling @23pass/js (strict script-src 'self', zero external scripts):
+Content-Security-Policy: script-src 'self'; style-src 'self'; connect-src 'self' https://auth.23pass.com;
+Cross-Origin-Opener-Policy: same-origin-allow-popups
+
+# When using the drop-in <script src="https://auth.23pass.com/sdk.js" nonce="<nonce>" async defer>:
+# (/sdk.js uses zero inline style="..." attributes, inherits the script nonce onto its shared <style>, and supports data-unstyled="1")
+Content-Security-Policy: script-src 'self' 'nonce-<nonce>' https://auth.23pass.com; style-src 'self' 'nonce-<nonce>'; connect-src 'self' https://auth.23pass.com;
+Cross-Origin-Opener-Policy: same-origin-allow-popups
+```
+
 ### 23Pass Identity (Hosted & Modal Verification Sessions)
 
 Create a Verification Session on your backend via `@23pass/node` (`createIdentitySession`), `pass23` Python (`create_identity_session`), or `POST https://app.23pass.com.au/api/v1/identity/sessions`, then pass the returned `id` and `client_secret` to `verifyIdentityWith23Pass()`:
@@ -107,6 +156,24 @@ async function start23PassLogin() {
 ```
 
 On `/auth/callback`, verify `state` matches and exchange the `code` + `codeVerifier` on your server using `exchangePass23LoginCode()` from `@23pass/node`, `exchange_login_code()` from `pass23` (Python), or `POST https://auth.23pass.com/oidc/token`.
+
+## TypeScript Support
+
+`@23pass/js` ships built-in TypeScript declarations for both **ESM** (`import`) and **CommonJS** (`require`) consumers (`Node16`, `NodeNext`, `Bundler`, and legacy `Node` resolution).
+
+If you load the CDN drop-in script (`<script src="https://auth.23pass.com/sdk.js" async defer></script>`) instead of bundling `@23pass/js`, import the zero-runtime `@23pass/js/global` entrypoint (or add `"@23pass/js/global"` to `compilerOptions.types`) to type `window.Pass23` and the `pass23:ready`, `pass23:verified`, and `pass23:error` widget events:
+
+```ts
+import '@23pass/js/global';
+
+const proof = await window.Pass23?.verify({
+  siteKey: 'pk_live_your_site_key',
+});
+
+document.querySelector('.pass23-widget')?.addEventListener('pass23:verified', (event) => {
+  console.log(event.detail.token);
+});
+```
 
 ## Security
 
