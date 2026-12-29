@@ -72,7 +72,7 @@ export type Prepared23PassAction =
       country?: string;
       minIdentityStrength?: Pass23LoginStrength;
       requireHardwareKey?: boolean;
-      allowIdOnlyHardened?: boolean;
+      allowBiometric?: boolean;
     };
 
 export interface Pass23CheckResponse {
@@ -84,7 +84,7 @@ export interface Pass23CheckResponse {
   kyc_lane?: string;
   min_identity_strength?: Pass23LoginStrength;
   require_hardware_key?: boolean;
-  allow_id_only_hardened?: boolean;
+  allow_biometric?: boolean;
   token?: string;
   expires_at?: string;
   verify_url?: string;
@@ -370,8 +370,8 @@ export async function prepare23PassAction(
       ...(typeof data.require_hardware_key === 'boolean'
         ? { requireHardwareKey: data.require_hardware_key }
         : {}),
-      ...(typeof data.allow_id_only_hardened === 'boolean'
-        ? { allowIdOnlyHardened: data.allow_id_only_hardened }
+      ...(typeof data.allow_biometric === 'boolean'
+        ? { allowBiometric: data.allow_biometric }
         : {}),
     };
   } catch {
