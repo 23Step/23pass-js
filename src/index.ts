@@ -590,92 +590,21 @@ export async function verifyWith23Pass(
   if (!data.verify_url) {
     throw new Error('23Pass did not return a verify_url');
   }
-  let parsedVerifyUrl: URL;
-  try {
-    parsedVerifyUrl = new URL(data.verify_url);
-  } catch {
-    throw new Error('23Pass returned an invalid verify_url');
-  }
-  if (parsedVerifyUrl.origin !== authOrigin) {
-    throw new Error('23Pass verify_url origin does not match configured authOrigin');
+  const validatedVerifyUrl = validate23PassActionVerifyUrl(data.verify_url, authOrigin);
+  if (!validatedVerifyUrl) {
+    throw new Error(
+      '23Pass verify_url origin or path does not match configured authOrigin /verify endpoint',
+    );
   }
 
-  const width = 480;
-  const height = 720;
-  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
-  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
-  const popup = window.open(
-    parsedVerifyUrl.toString(),
-    'pass23_verify_popup',
-    `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
-  );
-
-  if (!popup) {
-    if (options.fallbackRedirect !== false) {
-      const redirectParams = new URLSearchParams({
-        site_key: options.siteKey,
-        return_to: window.location.href,
-      });
-      if (
-        options.minStrength === 'lite' ||
-        options.minStrength === 'standard' ||
-        options.minStrength === 'strong'
-      ) {
-        redirectParams.set('min_strength', options.minStrength);
-      }
-      window.location.assign(`${authOrigin}/verify?${redirectParams.toString()}`);
-      return new Promise<Pass23BrowserProof>(() => undefined);
-    }
-    throw new Error('Popup blocked by browser. Allow popups to complete 23Pass verification.');
-  }
-
-  return new Promise<Pass23BrowserProof>((resolve, reject) => {
-    let settled = false;
-    const poll = window.setInterval(() => {
-      if (popup.closed && !settled) {
-        cleanup();
-        reject(new Error('Verification window closed before completion'));
-      }
-    }, 400);
-
-    function cleanup() {
-      settled = true;
-      window.clearInterval(poll);
-      window.removeEventListener('message', onMessage);
-    }
-
-    function onMessage(event: MessageEvent) {
-      if (event.origin !== authOrigin) return;
-      if (event.source !== popup) return;
-      const msg = event.data as Record<string, unknown> | null;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === '23pass:verified' && typeof msg.token === 'string' && msg.token) {
-        cleanup();
-        try {
-          popup?.close();
-        } catch {
-          // ignore
-        }
-        resolve({
-          token: msg.token,
-          country: typeof msg.country === 'string' ? msg.country : 'AU',
-          kycLane: typeof msg.kyc_lane === 'string' ? msg.kyc_lane : 'default_id_sms',
-          kycStrength: typeof msg.kyc_strength === 'string' ? msg.kyc_strength : 'standard',
-          silent: false,
-        });
-      } else if (msg.type === '23pass:error') {
-        cleanup();
-        try {
-          popup?.close();
-        } catch {
-          // ignore
-        }
-        reject(new Error(typeof msg.error === 'string' ? msg.error : '23Pass verification failed'));
-      }
-    }
-
-    window.addEventListener('message', onMessage);
+  const handle = open23PassActionPopup({
+    verifyUrl: validatedVerifyUrl,
+    authOrigin,
+    minStrength: options.minStrength,
+    siteKey: options.siteKey,
+    fallbackRedirect: options.fallbackRedirect !== false,
   });
+  return handle.promise;
 }
 
 export type Pass23LoginStrength = 'lite' | 'standard' | 'strong';
@@ -932,6 +861,23 @@ export async function verifyIdentityWith23Pass(
   if (options.url?.trim()) {
     const validatedUrl = validateVerifyUrl(options.url.trim(), authOrigin);
     const parsed = new URL(validatedUrl);
+    const expectedPath = `/id/${encodeURIComponent(sessionId)}`;
+    let decodedSegmentMatches = false;
+    if (parsed.pathname.startsWith('/id/')) {
+      const rawSeg = parsed.pathname.slice('/id/'.length);
+      if (rawSeg.length > 0 && !rawSeg.includes('/')) {
+        try {
+          decodedSegmentMatches = decodeURIComponent(rawSeg) === sessionId;
+        } catch {
+          decodedSegmentMatches = false;
+        }
+      }
+    }
+    if (parsed.pathname !== expectedPath && !decodedSegmentMatches) {
+      throw new Error(
+        '23Pass Identity URL pathname does not match expected /id/<sessionId> endpoint',
+      );
+    }
     redirectUrl = parsed.toString();
     parsed.searchParams.set('mode', 'popup');
     popupUrl = parsed.toString();

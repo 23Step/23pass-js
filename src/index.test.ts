@@ -512,4 +512,106 @@ describe('@23pass/js Action Guard Browser SDK', () => {
       (globalThis as { window?: unknown }).window = origWindow;
     }
   });
+
+  it('enforces exact /verify path in verifyWith23Pass and exact /id/<sessionId> path in verifyIdentityWith23Pass (LOW-13)', async () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    let openedUrl: string | null = null;
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const fakePopup = { closed: false, close: () => undefined };
+    (globalThis as { window?: unknown }).window = {
+      screen: { width: 1280, height: 800 },
+      location: { href: 'https://rp.example.com.au/verify', assign: () => undefined },
+      open: (u: string) => {
+        openedUrl = u;
+        return fakePopup;
+      },
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.push(fn),
+      removeEventListener: (_type: string, fn: (ev: MessageEvent) => void) => {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    try {
+      // 1. verifyWith23Pass rejects same-origin non-/verify path and credential-bearing URL
+      await expect(
+        verifyWith23Pass({
+          siteKey: 'pk_live_demo',
+          authOrigin: 'https://auth.23pass.com',
+          fetchImpl: async () =>
+            Response.json({
+              action: 'verify',
+              mode: 'enforce',
+              site_key: 'pk_live_demo',
+              hostname: 'rp.example.com.au',
+              verify_url: 'https://auth.23pass.com/admin/console',
+            }),
+        }),
+      ).rejects.toThrow(/\/verify/i);
+      expect(openedUrl).toBeNull();
+
+      await expect(
+        verifyWith23Pass({
+          siteKey: 'pk_live_demo',
+          authOrigin: 'https://auth.23pass.com',
+          fetchImpl: async () =>
+            Response.json({
+              action: 'verify',
+              mode: 'enforce',
+              site_key: 'pk_live_demo',
+              hostname: 'rp.example.com.au',
+              verify_url: 'https://user:pass@auth.23pass.com/verify?site_key=pk_live_demo',
+            }),
+        }),
+      ).rejects.toThrow(/origin|\/verify/i);
+      expect(openedUrl).toBeNull();
+
+      // 2. verifyIdentityWith23Pass rejects wrong pathname or mismatched sessionId
+      await expect(
+        verifyIdentityWith23Pass({
+          sessionId: 'ids_expected_1',
+          clientSecret: 'ids_sec_1',
+          url: 'https://auth.23pass.com/id/ids_different_2#client_secret=ids_sec_1',
+        }),
+      ).rejects.toThrow(/pathname/i);
+      expect(openedUrl).toBeNull();
+
+      await expect(
+        verifyIdentityWith23Pass({
+          sessionId: 'ids_expected_1',
+          clientSecret: 'ids_sec_1',
+          url: 'https://auth.23pass.com/verify?site_key=pk_live_demo',
+        }),
+      ).rejects.toThrow(/pathname/i);
+      expect(openedUrl).toBeNull();
+
+      await expect(
+        verifyIdentityWith23Pass({
+          sessionId: 'ids_expected_1',
+          clientSecret: 'ids_sec_1',
+          url: 'https://auth.23pass.com/id/ids_expected_1/extra#client_secret=ids_sec_1',
+        }),
+      ).rejects.toThrow(/pathname/i);
+      expect(openedUrl).toBeNull();
+
+      // Exact matching /id/<sessionId> URL succeeds
+      const idPromise = verifyIdentityWith23Pass({
+        sessionId: 'ids_expected_1',
+        clientSecret: 'ids_sec_1',
+        url: 'https://auth.23pass.com/id/ids_expected_1#client_secret=ids_sec_1',
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(openedUrl).toBe('https://auth.23pass.com/id/ids_expected_1?mode=popup#client_secret=ids_sec_1');
+      listeners[0]!({
+        origin: 'https://auth.23pass.com',
+        source: fakePopup,
+        data: { type: '23pass:identity_session', session_id: 'ids_expected_1', status: 'verified' },
+      } as unknown as MessageEvent);
+      const idRes = await idPromise;
+      expect(idRes.status).toBe('verified');
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+  });
 });
