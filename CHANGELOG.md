@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.0 — 2026-12-29
+
+- Standardized `check23PassStatus()` / `Pass23CheckResponse` biometric capability flag from legacy `allowIdOnlyHardened` (`allow_id_only_hardened`) to `allowBiometric` (`allow_biometric`) to align with the 23Pass Biometric mode API.
+
 ## 2.4.0 — 2026-12-26
 
 - Added dual ESM + CommonJS builds (`exports` with `import` and `require` conditions), `sideEffects: false`, and zero-runtime `@23pass/js/global` TypeScript declarations for `window.Pass23` and DOM widget events (`pass23:ready`, `pass23:verified`, `pass23:error`).
