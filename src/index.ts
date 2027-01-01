@@ -115,6 +115,9 @@ function stripTrailingChar(value: string, ch: string): string {
 
 function normalizeOrigin(raw?: string): string {
   const candidate = stripTrailingChar((raw || DEFAULT_AUTH_ORIGIN).trim(), '/');
+  if (!candidate || /[\x00-\x1f\x7f\\]/.test(candidate)) {
+    throw new Error('23Pass SDK requires a valid authOrigin URL');
+  }
   let parsed: URL;
   try {
     parsed = new URL(candidate);
@@ -123,6 +126,9 @@ function normalizeOrigin(raw?: string): string {
   }
   if (parsed.username || parsed.password) {
     throw new Error('23Pass authOrigin must not contain credentials');
+  }
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new Error('23Pass authOrigin must be a bare origin without path, query, or fragment');
   }
   const host = parsed.hostname.toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
