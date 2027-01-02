@@ -614,4 +614,30 @@ describe('@23pass/js Action Guard Browser SDK', () => {
       (globalThis as { window?: unknown }).window = origWindow;
     }
   });
+
+  it('supports socialProvider, prompt=select_account, organization, and loginHint in build23PassLoginUrl / create23PassLoginRequest', async () => {
+    const req = await create23PassLoginRequest({
+      clientId: 'p23oidc_browser_social',
+      redirectUri: 'https://app.example.com/callback',
+      prompt: 'select_account',
+      socialProvider: 'google',
+      organization: 'acme-corp',
+      loginHint: 'alice@acme.com',
+    });
+    const parsed = new URL(req.authorizeUrl);
+    expect(parsed.searchParams.get('prompt')).toBe('select_account');
+    expect(parsed.searchParams.get('social_provider')).toBe('google');
+    expect(parsed.searchParams.get('organization')).toBe('acme-corp');
+    expect(parsed.searchParams.get('login_hint')).toBe('alice@acme.com');
+
+    expect(() =>
+      build23PassLoginUrl({
+        clientId: 'p23oidc_browser_social',
+        redirectUri: 'https://app.example.com/callback',
+        codeChallenge: req.codeChallenge,
+        state: req.state,
+        socialProvider: 'twitter' as never,
+      }),
+    ).toThrow(/socialProvider/i);
+  });
 });

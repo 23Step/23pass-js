@@ -614,6 +614,9 @@ export async function verifyWith23Pass(
 }
 
 export type Pass23LoginStrength = 'lite' | 'standard' | 'strong';
+export type Pass23SocialProvider = 'google' | 'microsoft' | 'github';
+
+const ALLOWED_SOCIAL_PROVIDERS = new Set<Pass23SocialProvider>(['google', 'microsoft', 'github']);
 
 export interface Pass23PkcePair {
   /** High-entropy PKCE verifier — store in sessionStorage/httpOnly cookie and submit to `/oidc/token`. */
@@ -640,8 +643,14 @@ export interface Build23PassLoginUrlOptions {
   minStrength?: Pass23LoginStrength;
   /** Optional physical FIDO2 USB/NFC security key (AAL3 / 4FA) requirement, encoded into `acr_values`. */
   requireHardwareKey?: boolean;
-  /** Optional OIDC `prompt` hint (e.g. `'login'` to force fresh authentication). */
+  /** Optional OIDC `prompt` hint (e.g. `'login'`, `'select_account'`, `'consent'`, `'none'`). */
   prompt?: string;
+  /** Optional 1-click social login provider hint (`'google' | 'microsoft' | 'github'`). */
+  socialProvider?: Pass23SocialProvider;
+  /** Optional Connected Customer Org ID, `external_org_id`, or slug for brokered Enterprise SSO. */
+  organization?: string;
+  /** Optional email hint for Home Realm Discovery. */
+  loginHint?: string;
   /** Optional override for the 23Pass issuer origin (defaults to `https://auth.23pass.com`). */
   authOrigin?: string;
 }
@@ -657,8 +666,14 @@ export interface Create23PassLoginRequestOptions {
   minStrength?: Pass23LoginStrength;
   /** Optional physical FIDO2 USB/NFC security key (AAL3 / 4FA) requirement, encoded into `acr_values`. */
   requireHardwareKey?: boolean;
-  /** Optional OIDC `prompt` hint. */
+  /** Optional OIDC `prompt` hint (e.g. `'login'`, `'select_account'`, `'consent'`, `'none'`). */
   prompt?: string;
+  /** Optional 1-click social login provider hint (`'google' | 'microsoft' | 'github'`). */
+  socialProvider?: Pass23SocialProvider;
+  /** Optional Connected Customer Org ID, `external_org_id`, or slug for brokered Enterprise SSO. */
+  organization?: string;
+  /** Optional email hint for Home Realm Discovery. */
+  loginHint?: string;
   /** Optional custom anti-CSRF `state` (randomly generated if omitted). */
   state?: string;
   /** Optional custom OIDC `nonce` (randomly generated if omitted). */
@@ -758,6 +773,21 @@ export function build23PassLoginUrl(options: Build23PassLoginUrlOptions): string
   if (options.prompt?.trim()) {
     url.searchParams.set('prompt', options.prompt.trim());
   }
+  if (options.socialProvider !== undefined) {
+    const normalizedProvider = String(options.socialProvider).trim().toLowerCase() as Pass23SocialProvider;
+    if (!ALLOWED_SOCIAL_PROVIDERS.has(normalizedProvider)) {
+      throw new Error(
+        `23Pass Login socialProvider must be one of "google", "microsoft", or "github" (got "${String(options.socialProvider)}")`,
+      );
+    }
+    url.searchParams.set('social_provider', normalizedProvider);
+  }
+  if (options.organization?.trim()) {
+    url.searchParams.set('organization', options.organization.trim());
+  }
+  if (options.loginHint?.trim()) {
+    url.searchParams.set('login_hint', options.loginHint.trim());
+  }
   return url.toString();
 }
 
@@ -782,6 +812,9 @@ export async function create23PassLoginRequest(
     minStrength: options.minStrength,
     requireHardwareKey: options.requireHardwareKey,
     prompt: options.prompt,
+    socialProvider: options.socialProvider,
+    organization: options.organization,
+    loginHint: options.loginHint,
     authOrigin: issuer,
   });
   return {
