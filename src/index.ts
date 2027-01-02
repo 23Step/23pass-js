@@ -115,6 +115,9 @@ function stripTrailingChar(value: string, ch: string): string {
 
 function normalizeOrigin(raw?: string): string {
   const candidate = stripTrailingChar((raw || DEFAULT_AUTH_ORIGIN).trim(), '/');
+  if (!candidate || /[\x00-\x1f\x7f\\]/.test(candidate)) {
+    throw new Error('23Pass SDK requires a valid authOrigin URL');
+  }
   let parsed: URL;
   try {
     parsed = new URL(candidate);
@@ -123,6 +126,9 @@ function normalizeOrigin(raw?: string): string {
   }
   if (parsed.username || parsed.password) {
     throw new Error('23Pass authOrigin must not contain credentials');
+  }
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new Error('23Pass authOrigin must be a bare origin without path, query, or fragment');
   }
   const host = parsed.hostname.toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
@@ -590,95 +596,27 @@ export async function verifyWith23Pass(
   if (!data.verify_url) {
     throw new Error('23Pass did not return a verify_url');
   }
-  let parsedVerifyUrl: URL;
-  try {
-    parsedVerifyUrl = new URL(data.verify_url);
-  } catch {
-    throw new Error('23Pass returned an invalid verify_url');
-  }
-  if (parsedVerifyUrl.origin !== authOrigin) {
-    throw new Error('23Pass verify_url origin does not match configured authOrigin');
+  const validatedVerifyUrl = validate23PassActionVerifyUrl(data.verify_url, authOrigin);
+  if (!validatedVerifyUrl) {
+    throw new Error(
+      '23Pass verify_url origin or path does not match configured authOrigin /verify endpoint',
+    );
   }
 
-  const width = 480;
-  const height = 720;
-  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
-  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
-  const popup = window.open(
-    parsedVerifyUrl.toString(),
-    'pass23_verify_popup',
-    `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
-  );
-
-  if (!popup) {
-    if (options.fallbackRedirect !== false) {
-      const redirectParams = new URLSearchParams({
-        site_key: options.siteKey,
-        return_to: window.location.href,
-      });
-      if (
-        options.minStrength === 'lite' ||
-        options.minStrength === 'standard' ||
-        options.minStrength === 'strong'
-      ) {
-        redirectParams.set('min_strength', options.minStrength);
-      }
-      window.location.assign(`${authOrigin}/verify?${redirectParams.toString()}`);
-      return new Promise<Pass23BrowserProof>(() => undefined);
-    }
-    throw new Error('Popup blocked by browser. Allow popups to complete 23Pass verification.');
-  }
-
-  return new Promise<Pass23BrowserProof>((resolve, reject) => {
-    let settled = false;
-    const poll = window.setInterval(() => {
-      if (popup.closed && !settled) {
-        cleanup();
-        reject(new Error('Verification window closed before completion'));
-      }
-    }, 400);
-
-    function cleanup() {
-      settled = true;
-      window.clearInterval(poll);
-      window.removeEventListener('message', onMessage);
-    }
-
-    function onMessage(event: MessageEvent) {
-      if (event.origin !== authOrigin) return;
-      if (event.source !== popup) return;
-      const msg = event.data as Record<string, unknown> | null;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === '23pass:verified' && typeof msg.token === 'string' && msg.token) {
-        cleanup();
-        try {
-          popup?.close();
-        } catch {
-          // ignore
-        }
-        resolve({
-          token: msg.token,
-          country: typeof msg.country === 'string' ? msg.country : 'AU',
-          kycLane: typeof msg.kyc_lane === 'string' ? msg.kyc_lane : 'default_id_sms',
-          kycStrength: typeof msg.kyc_strength === 'string' ? msg.kyc_strength : 'standard',
-          silent: false,
-        });
-      } else if (msg.type === '23pass:error') {
-        cleanup();
-        try {
-          popup?.close();
-        } catch {
-          // ignore
-        }
-        reject(new Error(typeof msg.error === 'string' ? msg.error : '23Pass verification failed'));
-      }
-    }
-
-    window.addEventListener('message', onMessage);
+  const handle = open23PassActionPopup({
+    verifyUrl: validatedVerifyUrl,
+    authOrigin,
+    minStrength: options.minStrength,
+    siteKey: options.siteKey,
+    fallbackRedirect: options.fallbackRedirect !== false,
   });
+  return handle.promise;
 }
 
 export type Pass23LoginStrength = 'lite' | 'standard' | 'strong';
+export type Pass23SocialProvider = 'google' | 'microsoft' | 'github';
+
+const ALLOWED_SOCIAL_PROVIDERS = new Set<Pass23SocialProvider>(['google', 'microsoft', 'github']);
 
 export interface Pass23PkcePair {
   /** High-entropy PKCE verifier — store in sessionStorage/httpOnly cookie and submit to `/oidc/token`. */
@@ -705,8 +643,14 @@ export interface Build23PassLoginUrlOptions {
   minStrength?: Pass23LoginStrength;
   /** Optional physical FIDO2 USB/NFC security key (AAL3 / 4FA) requirement, encoded into `acr_values`. */
   requireHardwareKey?: boolean;
-  /** Optional OIDC `prompt` hint (e.g. `'login'` to force fresh authentication). */
+  /** Optional OIDC `prompt` hint (e.g. `'login'`, `'select_account'`, `'consent'`, `'none'`). */
   prompt?: string;
+  /** Optional 1-click social login provider hint (`'google' | 'microsoft' | 'github'`). */
+  socialProvider?: Pass23SocialProvider;
+  /** Optional Connected Customer Org ID, `external_org_id`, or slug for brokered Enterprise SSO. */
+  organization?: string;
+  /** Optional email hint for Home Realm Discovery. */
+  loginHint?: string;
   /** Optional override for the 23Pass issuer origin (defaults to `https://auth.23pass.com`). */
   authOrigin?: string;
 }
@@ -722,8 +666,14 @@ export interface Create23PassLoginRequestOptions {
   minStrength?: Pass23LoginStrength;
   /** Optional physical FIDO2 USB/NFC security key (AAL3 / 4FA) requirement, encoded into `acr_values`. */
   requireHardwareKey?: boolean;
-  /** Optional OIDC `prompt` hint. */
+  /** Optional OIDC `prompt` hint (e.g. `'login'`, `'select_account'`, `'consent'`, `'none'`). */
   prompt?: string;
+  /** Optional 1-click social login provider hint (`'google' | 'microsoft' | 'github'`). */
+  socialProvider?: Pass23SocialProvider;
+  /** Optional Connected Customer Org ID, `external_org_id`, or slug for brokered Enterprise SSO. */
+  organization?: string;
+  /** Optional email hint for Home Realm Discovery. */
+  loginHint?: string;
   /** Optional custom anti-CSRF `state` (randomly generated if omitted). */
   state?: string;
   /** Optional custom OIDC `nonce` (randomly generated if omitted). */
@@ -823,6 +773,21 @@ export function build23PassLoginUrl(options: Build23PassLoginUrlOptions): string
   if (options.prompt?.trim()) {
     url.searchParams.set('prompt', options.prompt.trim());
   }
+  if (options.socialProvider !== undefined) {
+    const normalizedProvider = String(options.socialProvider).trim().toLowerCase() as Pass23SocialProvider;
+    if (!ALLOWED_SOCIAL_PROVIDERS.has(normalizedProvider)) {
+      throw new Error(
+        `23Pass Login socialProvider must be one of "google", "microsoft", or "github" (got "${String(options.socialProvider)}")`,
+      );
+    }
+    url.searchParams.set('social_provider', normalizedProvider);
+  }
+  if (options.organization?.trim()) {
+    url.searchParams.set('organization', options.organization.trim());
+  }
+  if (options.loginHint?.trim()) {
+    url.searchParams.set('login_hint', options.loginHint.trim());
+  }
   return url.toString();
 }
 
@@ -847,6 +812,9 @@ export async function create23PassLoginRequest(
     minStrength: options.minStrength,
     requireHardwareKey: options.requireHardwareKey,
     prompt: options.prompt,
+    socialProvider: options.socialProvider,
+    organization: options.organization,
+    loginHint: options.loginHint,
     authOrigin: issuer,
   });
   return {
@@ -932,6 +900,23 @@ export async function verifyIdentityWith23Pass(
   if (options.url?.trim()) {
     const validatedUrl = validateVerifyUrl(options.url.trim(), authOrigin);
     const parsed = new URL(validatedUrl);
+    const expectedPath = `/id/${encodeURIComponent(sessionId)}`;
+    let decodedSegmentMatches = false;
+    if (parsed.pathname.startsWith('/id/')) {
+      const rawSeg = parsed.pathname.slice('/id/'.length);
+      if (rawSeg.length > 0 && !rawSeg.includes('/')) {
+        try {
+          decodedSegmentMatches = decodeURIComponent(rawSeg) === sessionId;
+        } catch {
+          decodedSegmentMatches = false;
+        }
+      }
+    }
+    if (parsed.pathname !== expectedPath && !decodedSegmentMatches) {
+      throw new Error(
+        '23Pass Identity URL pathname does not match expected /id/<sessionId> endpoint',
+      );
+    }
     redirectUrl = parsed.toString();
     parsed.searchParams.set('mode', 'popup');
     popupUrl = parsed.toString();
